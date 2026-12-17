@@ -271,46 +271,78 @@ Complete the WebView integration first. Google Tag Manager can then call the sam
 
 ### Forward Events
 
-In Google Tag Manager, create a Custom HTML tag triggered by All Custom Events, or only by the events Sideband should receive. Skip GTM's built-in `gtm.*` events.
+Add a Custom HTML tag triggered by All Custom Events or just the events Sideband should receive. `{{Event}}` is GTM's built-in Event variable. The tag skips GTM's internal events and the two identity events below.
 
 ```html
 <script>
   (function () {
     var name = {{Event}};
     if (!name || String(name).indexOf('gtm.') === 0) return;
+    if (name === 'sideband_identify' || name === 'sideband_logout') return;
     if (window.Sideband) window.Sideband.track(name);
   })();
 </script>
 ```
 
-`{{Event}}` is GTM's built-in Event variable.
-
 ### Forward Event Metadata
 
-Create GTM Data Layer variables for the properties you want to send, then pass them as the second argument. Metadata scalar values are sent to Sideband as strings.
+To send metadata, replace the basic tracking tag above with this one. Using both sends each event twice. Create a GTM Data Layer variable named `Event ID` that reads `gtm.uniqueEventId`. Replace `value` with the property you want to send.
 
 ```html
 <script>
-  if (window.Sideband) {
-    window.Sideband.track('{{Event}}', {
-      value: '{{Value}}'
-    });
-  }
+  (function () {
+    var name = {{Event}}, id = {{Event ID}}, messages = window.dataLayer || [], data = {}, metadata = {};
+    if (!name || String(name).indexOf('gtm.') === 0 || !window.Sideband) return;
+    if (name === 'sideband_identify' || name === 'sideband_logout') return;
+    // Read the values of this event only. A Data Layer variable can still hold the value of an earlier event.
+    for (var i = messages.length - 1; i >= 0; i--) {
+      var m = messages[i];
+      if (m && id && m['gtm.uniqueEventId'] === id) { data = m[0] === 'event' ? m[2] || {} : m; break; }
+    }
+    if (data.value != null) metadata.value = String(data.value);
+    window.Sideband.track(name, metadata);
+  })();
 </script>
 ```
 
-`{{Value}}` is a Data Layer variable supplied by the host app.
+A plain Data Layer variable such as `{{Value}}` can retain the previous event's value. Events sent with `gtag('event', ...)` never set it. The tag above reads only the current event's properties. If the event ID is missing, it forwards the event without metadata.
 
 ### Identify Users
 
-Create a Custom HTML tag that runs on login, or on container load when a stable user ID is available:
+Create a GTM Data Layer variable named `User ID` that reads `user_id`. When the user signs in or the page restores a signed-in session, push the event and the ID together:
+
+```javascript
+window.dataLayer.push({ event: 'sideband_identify', user_id: 'user-123' });
+```
+
+Create a Custom HTML tag with a Custom Event trigger for `sideband_identify`. Leave `{{User ID}}` unquoted. Quotes can turn a missing ID into the string `"undefined"`, giving signed-out users a shared identity.
 
 ```html
 <script>
-  if (window.Sideband && '{{User ID}}') {
-    window.Sideband.tagUser('{{User ID}}');
-  }
+  (function () {
+    var userId = {{User ID}};
+    if (typeof userId === 'number') userId = String(userId);
+    if (window.Sideband && typeof userId === 'string' && userId.trim()) {
+      window.Sideband.tagUser(userId);
+    }
+  })();
 </script>
 ```
 
-`{{User ID}}` is a Data Layer variable supplied by the host app. On logout, call `Sideband.untagUser()` from native code or `window.Sideband.untagUser()` from a GTM tag.
+### Untag Users on Logout
+
+When logout succeeds, clear `user_id` in the same message as the logout event so GTM cannot reuse the previous ID:
+
+```javascript
+window.dataLayer.push({ event: 'sideband_logout', user_id: null });
+```
+
+Clearing the data layer variable alone leaves the user tagged in Sideband. Create a separate Custom HTML tag with a Custom Event trigger for `sideband_logout`:
+
+```html
+<script>
+  if (window.Sideband) window.Sideband.untagUser();
+</script>
+```
+
+`tagUser(null)` and `tagUser(undefined)` leave the saved identity unchanged. If the WebView may close before the logout tag runs, call `Sideband.untagUser()` in native code before closing it.
